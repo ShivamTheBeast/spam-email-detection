@@ -1,6 +1,5 @@
 import os
 import base64
-import pickle
 import pandas as pd
 import streamlit as st
 from sklearn.naive_bayes import MultinomialNB
@@ -11,6 +10,8 @@ from google_auth_oauthlib.flow import Flow
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 import json
+from sklearn.model_selection import train_test_split
+from sklearn.feature_extraction.text import CountVectorizer
 
 
 # Gmail read-only access scope
@@ -61,7 +62,6 @@ def analyse_message(text):
 
 # Gmail login (Web Flow)
 def connect_to_gmail():
-    # Load Google config from Streamlit Secrets
     try:
         client_config = json.loads(st.secrets["google_oauth"])
         redirect_uri = st.secrets["redirect_uri"]
@@ -75,7 +75,6 @@ def connect_to_gmail():
         redirect_uri=redirect_uri
     )
 
-    # 1. Check if we already logged in and saved credentials in session_state
     if "gmail_creds" in st.session_state:
         creds_data = st.session_state["gmail_creds"]
         creds = Credentials.from_authorized_user_info(creds_data)
@@ -87,22 +86,18 @@ def connect_to_gmail():
             st.session_state["gmail_creds"] = json.loads(creds.to_json())
             return build('gmail', 'v1', credentials=creds)
 
-    # 2. Check if Google just redirected us back with a special 'code' in the URL
     if "code" in st.query_params:
         code = st.query_params["code"]
         try:
             flow.fetch_token(code=code)
             creds = flow.credentials
             st.session_state["gmail_creds"] = json.loads(creds.to_json())
-            
-            # Clean up the URL and reload
             st.query_params.clear()
             st.rerun()
         except Exception as e:
             st.error(f"Authentication failed: {e}")
             st.stop()
 
-    # 3. If we are not logged in, generate a login link and stop the app
     auth_url, _ = flow.authorization_url(prompt='consent', access_type='offline')
     
     st.warning("🔒 You need to authorize this app to scan your Gmail inbox.")
@@ -110,7 +105,6 @@ def connect_to_gmail():
     st.stop()
 
 
-# Fetch emails from inbox
 def pull_inbox(gmail_client, total=10):
     response = gmail_client.users().messages().list(
         userId='me',
@@ -142,10 +136,8 @@ def pull_inbox(gmail_client, total=10):
     return inbox
 
 
-# Decode email body
 def extract_text(payload):
     text = ""
-
     if 'parts' in payload:
         for chunk in payload['parts']:
             if chunk['mimeType'] == 'text/plain':
@@ -169,30 +161,35 @@ def extract_text(payload):
 # UI setup
 st.set_page_config(page_title="Spam Email Detection", layout="wide")
 
-st.title("Spam Email Detection")
-st.caption(f"Model Accuracy: {model_score}%")
+st.title("🛡️ Advanced Spam Detector")
+st.caption(f"✨ Machine Learning Model Accuracy: {model_score}%")
 st.markdown("---")
 
 manual_tab, gmail_tab = st.tabs(["Check a Message", "Scan My Gmail"])
 
-
-#  manual check
 with manual_tab:
-    st.subheader("Enter a message to check")
-    user_input = st.text_area("Your message here...", height=160)
+    st.markdown("### 📝 Enter a message to analyze")
+    st.info("Paste any email, text message, or comment below to check if it's spam.")
 
-    if st.button("Validate", key="check_msg"):
-        if not user_input.strip():
-            st.warning("Please enter some text first.")
-        else:
-            verdict = analyse_message(user_input)
-            if verdict == "Spam":
-                st.error("Result: SPAM")
+    user_input = st.text_area("Message Content", height=200, placeholder="Type or paste your message here...")
+
+    col1, col2, col3 = st.columns([1, 2, 1])
+    with col2:
+        if st.button("🔍 Analyze Message", use_container_width=True):
+            if not user_input.strip():
+                st.warning("⚠️ Please enter some text first.")
             else:
-                st.success("Result: Not Spam")
+                with st.spinner("Analyzing text using Naive Bayes..."):
+                    verdict = analyse_message(user_input)
+                    
+                st.markdown("---")
+                if verdict == "Spam":
+                    st.error("🚨 **RESULT: SPAM DETECTED**")
+                    st.markdown("This message exhibits strong characteristics commonly found in unsolicited spam.")
+                else:
+                    st.success("✅ **RESULT: SAFE (NOT SPAM)**")
+                    st.markdown("This message appears to be normal and safe.")
 
-
-# Gmail scanner
 with gmail_tab:
     st.subheader("Scan your Gmail inbox")
     st.info("This app only reads your emails. Nothing is modified or deleted.")
