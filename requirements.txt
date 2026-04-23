@@ -1,0 +1,5 @@
+pandas
+streamlit
+scikit-learn
+google-auth-oauthlib
+google-api-python-client
