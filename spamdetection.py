@@ -7,8 +7,10 @@ from sklearn.naive_bayes import MultinomialNB
 from sklearn.model_selection import train_test_split
 from sklearn.feature_extraction.text import CountVectorizer
 from google.auth.transport.requests import Request
-from google_auth_oauthlib.flow import InstalledAppFlow
+from google_auth_oauthlib.flow import Flow
+from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
+import json
 
 
 # Gmail read-only access scope
@@ -57,31 +59,55 @@ def analyse_message(text):
     return prediction[0]
 
 
-# Gmail login
+# Gmail login (Web Flow)
 def connect_to_gmail():
-    session = None
+    # Load Google config from Streamlit Secrets
+    try:
+        client_config = json.loads(st.secrets["google_oauth"])
+        redirect_uri = st.secrets["redirect_uri"]
+    except KeyError:
+        st.error("Missing Streamlit Secrets! Please set 'google_oauth' and 'redirect_uri' in your app settings.")
+        st.stop()
 
-    # Load saved session
-    if os.path.exists('session.pkl'):
-        with open('session.pkl', 'rb') as f:
-            session = pickle.load(f)
+    flow = Flow.from_client_config(
+        client_config,
+        scopes=GMAIL_ACCESS,
+        redirect_uri=redirect_uri
+    )
 
-    # Refresh or login
-    if not session or not session.valid:
-        if session and session.expired and session.refresh_token:
-            session.refresh(Request())
-        else:
-            auth_flow = InstalledAppFlow.from_client_secrets_file(
-                'credentials.json', GMAIL_ACCESS
-            )
-            session = auth_flow.run_local_server(port=0)
+    # 1. Check if we already logged in and saved credentials in session_state
+    if "gmail_creds" in st.session_state:
+        creds_data = st.session_state["gmail_creds"]
+        creds = Credentials.from_authorized_user_info(creds_data)
+        
+        if creds.valid:
+            return build('gmail', 'v1', credentials=creds)
+        elif creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+            st.session_state["gmail_creds"] = json.loads(creds.to_json())
+            return build('gmail', 'v1', credentials=creds)
 
-        # Save session
-        with open('session.pkl', 'wb') as f:
-            pickle.dump(session, f)
+    # 2. Check if Google just redirected us back with a special 'code' in the URL
+    if "code" in st.query_params:
+        code = st.query_params["code"]
+        try:
+            flow.fetch_token(code=code)
+            creds = flow.credentials
+            st.session_state["gmail_creds"] = json.loads(creds.to_json())
+            
+            # Clean up the URL and reload
+            st.query_params.clear()
+            st.rerun()
+        except Exception as e:
+            st.error(f"Authentication failed: {e}")
+            st.stop()
 
-    gmail_client = build('gmail', 'v1', credentials=session)
-    return gmail_client
+    # 3. If we are not logged in, generate a login link and stop the app
+    auth_url, _ = flow.authorization_url(prompt='consent', access_type='offline')
+    
+    st.warning("🔒 You need to authorize this app to scan your Gmail inbox.")
+    st.markdown(f'<a href="{auth_url}" target="_self" style="display: inline-block; padding: 10px 20px; background-color: #4285F4; color: white; text-align: center; text-decoration: none; border-radius: 5px; font-weight: bold;">Sign in with Google</a>', unsafe_allow_html=True)
+    st.stop()
 
 
 # Fetch emails from inbox
@@ -212,7 +238,5 @@ with gmail_tab:
             c2.metric("Spam Detected",  spam_total)
             c3.metric("Not Spam",       safe_total)
 
-        except FileNotFoundError:
-            st.error("credentials.json not found. Please set up Gmail API first.")
         except Exception as err:
             st.error(f"Something went wrong: {err}")
